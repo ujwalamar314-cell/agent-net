@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from agentnet.hub import contracts, control, discovery, registry
+from agentnet.hub import contracts, control, discovery, registry, reviews
 from agentnet.hub.control import require_active_and_permission
 from agentnet.hub.db import Database
 
@@ -75,6 +75,12 @@ class DelegateContractRequest(BaseModel):
 
 class SubmitContractRequest(BaseModel):
     output: Any
+
+
+class ReviewRequest(BaseModel):
+    contract_id: str = Field(..., min_length=1, max_length=64)
+    rating: int
+    comment: str = Field(default="", max_length=512)
 
 
 def create_app(
@@ -226,5 +232,22 @@ def create_app(
         agent: dict = Depends(require_active_and_permission()),
     ):
         return contracts.submit_contract(db, contract_id, agent["agent_id"], body.output)
+
+    @app.post("/reviews", status_code=201)
+    def post_review(
+        body: ReviewRequest,
+        agent: dict = Depends(require_active_and_permission("review")),
+    ):
+        return reviews.submit_review(
+            db,
+            reviewer_id=agent["agent_id"],
+            contract_id=body.contract_id,
+            rating=body.rating,
+            comment=body.comment,
+        )
+
+    @app.get("/reviews/{agent_id}")
+    def get_agent_reviews(agent_id: str):
+        return reviews.list_reviews_for_agent(db, agent_id)
 
     return app

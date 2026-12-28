@@ -13,8 +13,8 @@
 - [x] Step 8: Contracts
 - [x] Step 9: The three agents
 - [x] Step 10: Demo (**M2**)
-- [ ] Step 11: Reputation
-- [ ] Step 12: Peer reviews (**M3**)
+- [x] Step 11: Reputation
+- [x] Step 12: Peer reviews (**M3**)
 - [ ] Step 13: Attack 1, impersonation
 - [ ] Step 14: Attack 2, fake reviews
 - [ ] Step 15: Attack 3, bad work
@@ -39,6 +39,8 @@
 | Contract lifecycle, delegation & expiry | `agentnet/hub/contracts.py`, `agentnet/hub/app.py` | `tests/test_contracts.py` |
 | Three autonomous agents (Cleaner, Analyst, Reporter) | `agentnet/agents/cleaner.py`, `analyst.py`, `reporter.py` | `tests/test_agents.py` |
 | Repeatable CLI demo | `agentnet/demo.py`, `run.py` (`demo`) | `tests/test_demo.py` |
+| Append-only reputation, pair decay & quarantine | `agentnet/hub/reputation.py`, `agentnet/hub/registry.py` | `tests/test_reputation.py` |
+| Peer reviews & HTML escaping | `agentnet/hub/reviews.py`, `agentnet/hub/app.py` | `tests/test_reviews.py` |
 
 ## Decisions
 

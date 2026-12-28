@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from agentnet.crypto import b64decode, derive_agent_id, verify_json
 from agentnet.hub.audit import append_audit, utc_now_iso
 from agentnet.hub.db import Database
-from agentnet.hub.reputation import score
+from agentnet.hub.reputation import get_reputation_events, score
 
 VALID_PERMISSIONS = frozenset(
     {"work:clean", "work:analyze", "work:report", "delegate", "review"}
@@ -315,6 +315,7 @@ def _build_profile(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any]:
         "permissions": json.loads(row["permissions"]),
         "status": effective_status,
         "reputation": score(conn, row["agent_id"]),
+        "reputation_events": get_reputation_events(conn, row["agent_id"]),
         "public_key": row["public_key"],
         "created_at": row["created_at"],
     }
