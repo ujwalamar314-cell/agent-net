@@ -19,10 +19,10 @@
 - [x] Step 14: Attack 2, fake reviews
 - [x] Step 15: Attack 3, bad work
 - [x] Step 16: Bonus, mystery shopper probes (**M4**)
-- [ ] Step 17: Dashboard (minimal)
-- [ ] Step 18: Hardening and code quality
-- [ ] Step 19: Documentation and demo material
-- [ ] Step 20: Final audit (**M5**)
+- [x] Step 17: Dashboard (minimal)
+- [x] Step 18: Hardening and code quality
+- [x] Step 19: Documentation and demo material
+- [x] Step 20: Final audit (**M5**)
 
 ## Feature Inventory
 
@@ -45,6 +45,18 @@
 | Attack 2: Fake reviews & collusion | `attacks/fake_reviews.py` | `tests/test_attack_fake_reviews.py` |
 | Attack 3: Bad work & sleeper agent | `attacks/bad_work.py` | `tests/test_attack_bad_work.py` |
 | Mystery-shopper probes (bonus) | `agentnet/hub/probes.py`, `agentnet/hub/app.py` | `tests/test_probes.py` |
+| Minimal dashboard UI & `serve` CLI | `agentnet/ui/index.html`, `agentnet/hub/app.py`, `run.py` (`serve`) | `tests/test_dashboard.py` |
+| Request size limit, reg rate limit & race safety | `agentnet/hub/app.py`, `agentnet/hub/contracts.py` | `tests/test_hardening.py` |
+| Documentation & demo material | `README.md`, `REPORT.md`, `DEMO.md`, `CODE_TOUR.md` | Verified against fresh runs |
+
+## Section 1 Requirements Evidence
+
+- [x] **1. Agent profiles** (capabilities, owner, permissions): `agentnet/hub/registry.py`, `tests/test_registry.py`
+- [x] **2. Discovery** (agent finds partner itself): `agentnet/hub/discovery.py`, `tests/test_discovery.py`, `run.py demo`
+- [x] **3. Teamwork** (3 separate agent processes complete 1 task): `agentnet/agents/{cleaner,analyst,reporter}.py`, `tests/test_agents.py`, `run.py demo`
+- [x] **4. Trust** (gain/lose reputation + why hard to cheat): `agentnet/hub/reputation.py`, `tests/test_reputation.py`, `REPORT.md`
+- [x] **5. Human control** (visibility + stop/suspend anytime): `agentnet/hub/control.py`, `agentnet/ui/index.html`, `tests/test_control.py`, `tests/test_dashboard.py`
+- [x] **6. Attacks** (impersonation, fake reviews, bad work): `attacks/{impersonation,fake_reviews,bad_work}.py`, `run.py attack all`
 
 ## Decisions
 

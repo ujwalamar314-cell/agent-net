@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentNet Control Dashboard</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #d8dee6;
+      --text: #18202c;
+      --muted: #5b6676;
+      --ok: #166534;
+      --warn: #9a3412;
+      --bad: #991b1b;
+      --accent: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    header, .controls, .card, .timeline-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    header {
+      padding: 14px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 1.2rem; margin: 0; }
+    h2 { font-size: 1rem; margin: 18px 0 10px; }
+    .controls {
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    input[type="password"], input[type="text"] {
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      min-width: 180px;
+    }
+    button {
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #e5e7eb;
+    }
+    .badge.active { background: #dcfce7; color: var(--ok); }
+    .badge.suspended { background: #ffedd5; color: var(--warn); }
+    .badge.quarantined { background: #fee2e2; color: var(--bad); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .card { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .meta { font-size: 0.84rem; color: var(--muted); word-break: break-word; }
+    .score { font-size: 1.15rem; font-weight: 700; }
+    .timeline { display: flex; flex-direction: column; gap: 8px; }
+    .timeline-item { padding: 10px 12px; font-size: 0.88rem; }
+    .msg { font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>AgentNet Dashboard</h1>
+      <span id="hub-status" class="badge">Loading...</span>
+    </header>
+
+    <section class="controls">
+      <input id="admin-token" type="password" placeholder="Admin token (X-Admin-Token)" aria-label="Admin token">
+      <button id="btn-run-task" class="primary" type="button">Run task</button>
+      <button id="btn-stop-all" class="danger" type="button">Stop all</button>
+      <button id="btn-resume-all" type="button">Resume all</button>
+      <span id="action-msg" class="msg"></span>
+    </section>
+
+    <h2>Agents</h2>
+    <section id="agents-grid" class="grid"></section>
+
+    <h2>Activity Timeline</h2>
+    <section id="timeline" class="timeline"></section>
+  </main>
+
+  <script>
+    const tokenInput = document.getElementById("admin-token");
+    const hubStatusEl = document.getElementById("hub-status");
+    const actionMsgEl = document.getElementById("action-msg");
+    const agentsGrid = document.getElementById("agents-grid");
+    const timelineEl = document.getElementById("timeline");
+
+    tokenInput.value = sessionStorage.getItem("agentnet_admin_token") || "";
+    tokenInput.addEventListener("input", () => {
+      sessionStorage.setItem("agentnet_admin_token", tokenInput.value.trim());
+    });
+
+    function showMsg(text) {
+      actionMsgEl.textContent = text;
+    }
+
+    async function adminPost(path) {
+      const token = tokenInput.value.trim();
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": token }
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showMsg("Error " + resp.status + ": " + (data.detail || "request failed"));
+      } else {
+        showMsg("OK: " + path);
+      }
+      await refresh();
+    }
+
+    document.getElementById("btn-run-task").addEventListener("click", () => adminPost("/admin/jobs/sample"));
+    document.getElementById("btn-stop-all").addEventListener("click", () => adminPost("/admin/stop"));
+    document.getElementById("btn-resume-all").addEventListener("click", () => adminPost("/admin/resume"));
+
+    function makeEl(tag, className, text) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = String(text);
+      return el;
+    }
+
+    function renderAgents(agents) {
+      agentsGrid.replaceChildren();
+      for (const a of agents) {
+        const card = makeEl("div", "card");
+        const top = makeEl("div", "row");
+        top.appendChild(makeEl("strong", "", a.name));
+        top.appendChild(makeEl("span", "badge " + a.status, a.status));
+        card.appendChild(top);
+
+        const scoreRow = makeEl("div", "row");
+        scoreRow.appendChild(makeEl("span", "meta", "Owner: " + a.owner_name + (a.owner_verified ? " (verified)" : " (unverified)")));
+        scoreRow.appendChild(makeEl("span", "score", a.reputation.toFixed(1)));
+        card.appendChild(scoreRow);
+
+        card.appendChild(makeEl("div", "meta", "Caps: " + a.capabilities.join(", ")));
+        card.appendChild(makeEl("div", "meta", "Perms: " + a.permissions.join(", ")));
+        card.appendChild(makeEl("div", "meta", "ID: " + a.id));
+
+        const btnRow = makeEl("div", "row");
+        if (a.status === "active") {
+          const btn = makeEl("button", "danger", "Suspend");
+          btn.type = "button";
+          btn.addEventListener("click", () => adminPost("/admin/agents/" + encodeURIComponent(a.id) + "/suspend"));
+          btnRow.appendChild(btn);
+        } else {
+          const btn = makeEl("button", "primary", "Resume");
+          btn.type = "button";
+          btn.addEventListener("click", () => adminPost("/admin/agents/" + encodeURIComponent(a.id) + "/resume"));
+          btnRow.appendChild(btn);
+        }
+        card.appendChild(btnRow);
+        agentsGrid.appendChild(card);
+      }
+    }
+
+    function renderTimeline(entries) {
+      timelineEl.replaceChildren();
+      for (const e of entries) {
+        const item = makeEl("div", "timeline-item");
+        const top = makeEl("div", "row");
+        const label = (e.is_probe ? "[PROBE] " : "") + e.action + " — " + e.actor + " -> " + e.target;
+        top.appendChild(makeEl("strong", "", label));
+        top.appendChild(makeEl("span", "meta", e.ts));
+        item.appendChild(top);
+        item.appendChild(makeEl("div", "meta", e.reason));
+        timelineEl.appendChild(item);
+      }
+    }
+
+    async function refresh() {
+      try {
+        const [stResp, agResp, auResp] = await Promise.all([
+          fetch("/status"),
+          fetch("/agents"),
+          fetch("/audit?limit=40")
+        ]);
+        if (stResp.ok) {
+          const st = await stResp.json();
+          hubStatusEl.textContent = st.global_stop ? "GLOBAL STOP ACTIVE" : "Hub Running";
+          hubStatusEl.className = "badge " + (st.global_stop ? "quarantined" : "active");
+        }
+        if (agResp.ok) renderAgents(await agResp.json());
+        if (auResp.ok) renderTimeline(await auResp.json());
+      } catch (_err) {
+        hubStatusEl.textContent = "Disconnected";
+        hubStatusEl.className = "badge quarantined";
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

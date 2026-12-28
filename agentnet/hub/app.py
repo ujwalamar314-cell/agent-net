@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
+import time
+from collections import defaultdict, deque
 from pathlib import Path
-
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from agentnet.hub import contracts, control, discovery, probes, registry, reviews
 from agentnet.hub.control import require_active_and_permission
 from agentnet.hub.db import Database
+from agentnet.tasks.generator import generate_sales_csv
 
 
 def load_or_create_admin_token(env_path: Path | str = ".env") -> str:
@@ -88,9 +92,13 @@ class ProbeRequest(BaseModel):
     seed: int | None = None
 
 
+MAX_REQUEST_BYTES = 131_072
+
+
 def create_app(
     db_path: str | Path = "agentnet.db",
     admin_token: str | None = None,
+    reg_rate_limit: int = 120,
 ) -> FastAPI:
     """Create and configure the FastAPI hub application."""
     db = Database(db_path)
@@ -100,15 +108,68 @@ def create_app(
     app = FastAPI(title="AgentNet Hub", version="0.1.0")
     app.state.db = db
     app.state.admin_token = resolved_token
+    reg_hits: dict[str, deque[float]] = defaultdict(deque)
+
+    @app.middleware("http")
+    async def enforce_limits(request: Request, call_next):
+        cl = request.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
+            return JSONResponse({"detail": "Payload too large"}, status_code=413)
+        body = await request.body()
+        if len(body) > MAX_REQUEST_BYTES:
+            return JSONResponse({"detail": "Payload too large"}, status_code=413)
+
+        if request.method == "POST" and request.url.path in ("/owners", "/agents"):
+            client_ip = request.client.host if request.client else "unknown"
+            now = time.monotonic()
+            q = reg_hits[client_ip]
+            while q and now - q[0] > 60.0:
+                q.popleft()
+            if len(q) >= reg_rate_limit:
+                return JSONResponse(
+                    {"detail": "Registration rate limit exceeded"}, status_code=429
+                )
+            q.append(now)
+
+        return await call_next(request)
 
     def require_admin(x_admin_token: str | None = Header(default=None)) -> str:
         if not x_admin_token or not secrets.compare_digest(x_admin_token, resolved_token):
             raise HTTPException(status_code=403, detail="Invalid or missing admin token")
         return "operator"
 
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard():
+        ui_path = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+        return HTMLResponse(ui_path.read_text(encoding="utf-8"))
+
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/audit")
+    def get_audit(limit: int = Query(default=50, ge=1, le=200)):
+        with db.read_conn() as conn:
+            rows = conn.execute(
+                "SELECT seq, ts, actor, action, target, reason, details_json "
+                "FROM audit ORDER BY seq DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            details = json.loads(r["details_json"] or "{}")
+            out.append(
+                {
+                    "seq": r["seq"],
+                    "ts": r["ts"],
+                    "actor": r["actor"],
+                    "action": r["action"],
+                    "target": r["target"],
+                    "reason": r["reason"],
+                    "is_probe": bool(details.get("is_probe", False)),
+                }
+            )
+        return out
 
     @app.post("/owners", status_code=201)
     def post_owner(body: OwnerCreateRequest):
@@ -193,6 +254,16 @@ def create_app(
             task_input=body.input,
             worker_id=body.worker_id,
             deadline_seconds=body.deadline_seconds,
+        )
+
+    @app.post("/admin/jobs/sample", status_code=201)
+    def post_sample_job(admin_actor: str = Depends(require_admin)):
+        csv_text = generate_sales_csv(seed=42, num_valid=10)
+        return contracts.create_contract(
+            db,
+            requester_id=admin_actor,
+            task_type="clean",
+            task_input={"csv": csv_text},
         )
 
     @app.post("/admin/contracts/expire")

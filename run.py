@@ -73,9 +73,107 @@ def cmd_attack(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-def cmd_serve(_args: argparse.Namespace) -> int:
-    """Start the hub, agents, and dashboard."""
-    print("not built yet")
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Start the hub, three reference agents, and the dashboard."""
+    import threading
+    import time
+    from pathlib import Path
+
+    import httpx
+    import uvicorn
+
+    from agentnet.crypto import generate_keypair, save_keypair, sign_json
+    from agentnet.hub.app import create_app, load_or_create_admin_token
+    from agentnet.hub.registry import agent_proof_payload, owner_registration_payload
+
+    db_path = Path(args.db)
+    token = load_or_create_admin_token()
+    app = create_app(db_path=db_path, admin_token=token)
+    config = uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    base_url = f"http://127.0.0.1:{args.port}"
+    for _ in range(50):
+        try:
+            if httpx.get(f"{base_url}/health", timeout=1.0).status_code == 200:
+                break
+        except Exception:
+            time.sleep(0.1)
+
+    key_dir = Path("agent_keys")
+    key_dir.mkdir(exist_ok=True)
+    existing = httpx.get(f"{base_url}/agents").json()
+    existing_names = {a["name"] for a in existing}
+
+    specs = [
+        ("OwnerAlice", "CleanerLead", ["clean"], ["work:clean", "delegate"], "cleaner"),
+        ("OwnerBob", "AnalystPro", ["analyze"], ["work:analyze"], "analyst"),
+        ("OwnerCarol", "ReporterAce", ["report"], ["work:report"], "reporter"),
+    ]
+    key_files: dict[str, Path] = {}
+    for owner_name, agent_name, caps, perms, mod in specs:
+        kp_path = key_dir / f"{agent_name.lower()}.json"
+        if agent_name not in existing_names:
+            opriv, opub = generate_keypair()
+            owner = httpx.post(
+                f"{base_url}/owners", json={"name": owner_name, "public_key": opub}
+            ).json()
+            httpx.post(
+                f"{base_url}/admin/owners/{owner['owner_id']}/verify",
+                headers={"X-Admin-Token": token},
+            )
+            apriv, apub = generate_keypair()
+            httpx.post(
+                f"{base_url}/agents",
+                json={
+                    "name": agent_name,
+                    "owner_id": owner["owner_id"],
+                    "public_key": apub,
+                    "capabilities": caps,
+                    "permissions": perms,
+                    "owner_signature": sign_json(
+                        opriv,
+                        owner_registration_payload(agent_name, owner["owner_id"], apub, caps, perms),
+                    ),
+                    "agent_signature": sign_json(
+                        apriv, agent_proof_payload(agent_name, owner["owner_id"], apub)
+                    ),
+                },
+            ).raise_for_status()
+            save_keypair(agent_name.lower(), apriv, apub, directory=key_dir)
+        key_files[mod] = kp_path
+
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                f"agentnet.agents.{mod}",
+                "--hub-url",
+                base_url,
+                "--key-file",
+                str(kp_path),
+            ]
+        )
+        for mod, kp_path in key_files.items()
+        if kp_path.exists()
+    ]
+
+    print(f"AgentNet Hub + Dashboard running at {base_url}")
+    print(f"Admin token (saved in .env): {token}")
+    print("Press Ctrl+C to stop.")
+    try:
+        while thread.is_alive():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs:
+            p.terminate()
+        server.should_exit = True
+        thread.join(timeout=5)
     return 0
 
 
@@ -111,7 +209,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     atk.set_defaults(func=cmd_attack)
 
-    sub.add_parser("serve", help="Start hub, agents, and dashboard").set_defaults(func=cmd_serve)
+    srv = sub.add_parser("serve", help="Start hub, agents, and dashboard")
+    srv.add_argument("--port", type=int, default=8000, help="Port to bind on 127.0.0.1")
+    srv.add_argument("--db", default="agentnet.db", help="Path to SQLite database")
+    srv.set_defaults(func=cmd_serve)
     vlog = sub.add_parser("verify-log", help="Verify the audit hash chain")
     vlog.add_argument("--db", default="agentnet.db", help="Path to SQLite database")
     vlog.set_defaults(func=cmd_verify_log)
