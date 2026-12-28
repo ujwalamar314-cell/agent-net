@@ -90,3 +90,42 @@ class AgentClient:
 
     def post(self, path: str, json_body: Any | None = None) -> httpx.Response:
         return self.request("POST", path, json_body=json_body)
+
+
+def run_worker_loop(
+    sdk: AgentClient,
+    task_type: str,
+    handler: Any,
+    poll_interval: float = 0.2,
+    max_jobs: int | None = None,
+    stop_event: Any | None = None,
+) -> int:
+    """Poll the hub inbox and process contracts of `task_type`."""
+    handled = 0
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            break
+        try:
+            resp = sdk.get("/contracts/inbox")
+            if resp.status_code == 200:
+                for contract in resp.json():
+                    if contract["task_type"] != task_type:
+                        continue
+                    cid = contract["contract_id"]
+                    if contract["status"] == "OFFERED":
+                        acc = sdk.post(f"/contracts/{cid}/accept")
+                        if acc.status_code != 200:
+                            continue
+                    output = handler(sdk, contract)
+                    sdk.post(f"/contracts/{cid}/submit", json_body={"output": output})
+                    handled += 1
+                    if max_jobs is not None and handled >= max_jobs:
+                        return handled
+            elif resp.status_code in (403, 503):
+                # Suspended or global stop: back off cleanly
+                time.sleep(poll_interval * 2)
+                continue
+        except httpx.HTTPError:
+            pass
+        time.sleep(poll_interval)
+    return handled

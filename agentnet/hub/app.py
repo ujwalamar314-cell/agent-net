@@ -6,11 +6,13 @@ import os
 import secrets
 from pathlib import Path
 
+from typing import Any
+
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from agentnet.hub import registry
-from agentnet.hub.auth import authenticate_agent_request
+from agentnet.hub import contracts, control, discovery, registry
+from agentnet.hub.control import require_active_and_permission
 from agentnet.hub.db import Database
 
 
@@ -48,6 +50,31 @@ class AgentCreateRequest(BaseModel):
     permissions: list[str] = Field(default_factory=list, max_length=16)
     owner_signature: str = Field(..., min_length=1, max_length=256)
     agent_signature: str = Field(..., min_length=1, max_length=256)
+
+
+class DiscoverRequest(BaseModel):
+    capability: str = Field(..., min_length=1, max_length=32)
+    exclude_ids: list[str] = Field(default_factory=list, max_length=64)
+
+
+class AdminJobRequest(BaseModel):
+    task_type: str = Field(default="clean", max_length=32)
+    input: dict[str, Any]
+    worker_id: str | None = Field(default=None, max_length=64)
+    deadline_seconds: int = Field(default=120, ge=1, le=3600)
+
+
+class DelegateContractRequest(BaseModel):
+    job_id: str = Field(..., min_length=1, max_length=64)
+    parent_contract_id: str | None = Field(default=None, max_length=64)
+    task_type: str = Field(..., min_length=1, max_length=32)
+    input: dict[str, Any]
+    worker_id: str | None = Field(default=None, max_length=64)
+    deadline_seconds: int = Field(default=120, ge=1, le=3600)
+
+
+class SubmitContractRequest(BaseModel):
+    output: Any
 
 
 def create_app(
@@ -106,7 +133,98 @@ def create_app(
         return registry.get_agent_profile(db, agent_id)
 
     @app.post("/agents/ping")
-    def post_agent_ping(agent: dict = Depends(authenticate_agent_request)):
+    def post_agent_ping(agent: dict = Depends(require_active_and_permission())):
         return {"ok": True, "agent_id": agent["agent_id"], "name": agent["name"]}
+
+    @app.post("/discover")
+    def post_discover(
+        body: DiscoverRequest,
+        agent: dict = Depends(require_active_and_permission("delegate")),
+    ):
+        return discovery.discover(
+            db,
+            capability=body.capability,
+            caller_id=agent["agent_id"],
+            exclude_ids=body.exclude_ids,
+        )
+
+    @app.get("/status")
+    def get_status():
+        with db.read_conn() as conn:
+            return {"global_stop": control.is_global_stopped(conn)}
+
+    @app.post("/admin/agents/{agent_id}/suspend")
+    def post_suspend_agent(agent_id: str, admin_actor: str = Depends(require_admin)):
+        return control.suspend_agent(db, agent_id, actor=admin_actor)
+
+    @app.post("/admin/agents/{agent_id}/resume")
+    def post_resume_agent(agent_id: str, admin_actor: str = Depends(require_admin)):
+        return control.resume_agent(db, agent_id, actor=admin_actor)
+
+    @app.post("/admin/contracts/{contract_id}/cancel")
+    def post_cancel_contract(contract_id: str, admin_actor: str = Depends(require_admin)):
+        return control.cancel_contract(db, contract_id, actor=admin_actor)
+
+    @app.post("/admin/stop")
+    def post_global_stop(admin_actor: str = Depends(require_admin)):
+        return control.set_global_stop(db, True, actor=admin_actor)
+
+    @app.post("/admin/resume")
+    def post_global_resume(admin_actor: str = Depends(require_admin)):
+        return control.set_global_stop(db, False, actor=admin_actor)
+
+    @app.post("/admin/jobs", status_code=201)
+    def post_admin_job(body: AdminJobRequest, admin_actor: str = Depends(require_admin)):
+        return contracts.create_contract(
+            db,
+            requester_id=admin_actor,
+            task_type=body.task_type,
+            task_input=body.input,
+            worker_id=body.worker_id,
+            deadline_seconds=body.deadline_seconds,
+        )
+
+    @app.post("/admin/contracts/expire")
+    def post_expire_contracts(_admin_actor: str = Depends(require_admin)):
+        return {"expired": contracts.expire_overdue_contracts(db)}
+
+    @app.get("/contracts/inbox")
+    def get_contracts_inbox(agent: dict = Depends(require_active_and_permission())):
+        return contracts.get_inbox(db, agent["agent_id"])
+
+    @app.get("/contracts/{contract_id}")
+    def get_contract_detail(contract_id: str):
+        return contracts.get_contract(db, contract_id)
+
+    @app.post("/contracts/delegate", status_code=201)
+    def post_delegate_contract(
+        body: DelegateContractRequest,
+        agent: dict = Depends(require_active_and_permission("delegate")),
+    ):
+        return contracts.create_contract(
+            db,
+            requester_id=agent["agent_id"],
+            task_type=body.task_type,
+            task_input=body.input,
+            job_id=body.job_id,
+            parent_contract_id=body.parent_contract_id,
+            worker_id=body.worker_id,
+            deadline_seconds=body.deadline_seconds,
+        )
+
+    @app.post("/contracts/{contract_id}/accept")
+    def post_accept_contract(
+        contract_id: str,
+        agent: dict = Depends(require_active_and_permission()),
+    ):
+        return contracts.accept_contract(db, contract_id, agent["agent_id"])
+
+    @app.post("/contracts/{contract_id}/submit")
+    def post_submit_contract(
+        contract_id: str,
+        body: SubmitContractRequest,
+        agent: dict = Depends(require_active_and_permission()),
+    ):
+        return contracts.submit_contract(db, contract_id, agent["agent_id"], body.output)
 
     return app

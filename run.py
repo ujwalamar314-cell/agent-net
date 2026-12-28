@@ -15,8 +15,15 @@ def cmd_check(_args: argparse.Namespace) -> int:
 
 def cmd_demo(_args: argparse.Namespace) -> int:
     """Run the three-agent task demo."""
-    print("not built yet")
-    return 0
+    from agentnet.demo import run_demo
+
+    result = run_demo(seed=42, verbose=True)
+    ok = (
+        result["audit_ok"]
+        and len(result["contracts"]) == 3
+        and all(c["status"] == "VERIFIED" for c in result["contracts"])
+    )
+    return 0 if ok else 1
 
 
 def cmd_attack(args: argparse.Namespace) -> int:
