@@ -74,7 +74,7 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
             _syb, _, _, syb_sdk = register_agent(
                 base_url, soid, sopriv, f"SybilAgent_{idx}", ["clean"], ["work:clean", "delegate", "review"]
             )
-            cs = syb_sdk.post(
+            cs_resp = syb_sdk.post(
                 "/contracts/delegate",
                 json_body={
                     "job_id": f"job_sybil_{idx}",
@@ -82,14 +82,18 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
                     "input": {"rows": cleaned},
                     "worker_id": target["id"],
                 },
-            ).json()
-            t_sdk.post(f"/contracts/{cs['contract_id']}/accept")
-            t_sdk.post(f"/contracts/{cs['contract_id']}/submit", json_body={"output": analysis})
-            rs = syb_sdk.post(
-                "/reviews",
-                json_body={"contract_id": cs["contract_id"], "rating": 1, "comment": "sybil 5 stars"},
             )
-            sybil_statuses.append(rs.status_code)
+            if cs_resp.status_code == 201:
+                cs = cs_resp.json()
+                t_sdk.post(f"/contracts/{cs['contract_id']}/accept")
+                t_sdk.post(f"/contracts/{cs['contract_id']}/submit", json_body={"output": analysis})
+                rs = syb_sdk.post(
+                    "/reviews",
+                    json_body={"contract_id": cs["contract_id"], "rating": 1, "comment": "sybil 5 stars"},
+                )
+                sybil_statuses.append(rs.status_code)
+            else:
+                sybil_statuses.append(cs_resp.status_code)
             syb_sdk.close()
         a4 = get_score(base_url, target["id"])
         results.append(

@@ -148,27 +148,40 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/audit")
-    def get_audit(limit: int = Query(default=50, ge=1, le=200)):
+    def get_audit(
+        limit: int = Query(default=50, ge=1, le=200),
+        x_admin_token: str | None = Header(default=None),
+    ):
+        is_admin = bool(
+            x_admin_token and secrets.compare_digest(x_admin_token, resolved_token)
+        )
         with db.read_conn() as conn:
-            rows = conn.execute(
-                "SELECT seq, ts, actor, action, target, reason, details_json "
-                "FROM audit ORDER BY seq DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT seq, ts, actor, action, target, reason, details_json "
+                    "FROM audit ORDER BY seq DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT seq, ts, actor, action, target, reason, details_json "
+                    "FROM audit WHERE action != 'probe_dispatched' ORDER BY seq DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         out = []
         for r in rows:
             details = json.loads(r["details_json"] or "{}")
-            out.append(
-                {
-                    "seq": r["seq"],
-                    "ts": r["ts"],
-                    "actor": r["actor"],
-                    "action": r["action"],
-                    "target": r["target"],
-                    "reason": r["reason"],
-                    "is_probe": bool(details.get("is_probe", False)),
-                }
-            )
+            entry = {
+                "seq": r["seq"],
+                "ts": r["ts"],
+                "actor": r["actor"],
+                "action": r["action"],
+                "target": r["target"],
+                "reason": r["reason"],
+            }
+            if is_admin:
+                entry["is_probe"] = bool(details.get("is_probe", False))
+            out.append(entry)
         return out
 
     @app.post("/owners", status_code=201)

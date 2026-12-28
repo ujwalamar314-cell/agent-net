@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
+from datetime import date
 from typing import Any
 
-from agentnet.tasks.rules import analyze_cleaned_rows, clean_sales_csv
+from agentnet.tasks.rules import EXPECTED_COLUMNS, analyze_cleaned_rows, clean_sales_csv
 
 MAX_OUTPUT_BYTES = 65_536
 MAX_SUMMARY_CHARS = 4_000
@@ -124,12 +127,68 @@ def verify_report(task_input: dict[str, Any], output: Any) -> tuple[bool, str]:
         return False, f"Report 'summary' exceeds {MAX_SUMMARY_CHARS} characters"
 
     allowed_nums = _allowed_fact_numbers(facts)
-    found_nums = re.findall(r"\d+(?:\.\d+)?", summary)
+    stripped_summary = summary
+    label_tokens = [str(facts.get("top_product", "")), *(str(k) for k in facts.get("revenue_by_region", {}).keys())]
+    for label in sorted((t for t in label_tokens if t), key=len, reverse=True):
+        stripped_summary = stripped_summary.replace(label, " ")
+    found_nums = re.findall(r"\d+(?:\.\d+)?", stripped_summary)
     invented = [n for n in found_nums if n not in allowed_nums]
     if invented:
         return False, f"Summary contains invented number(s) not in facts: {invented}"
 
     return True, "Verified report facts and grounded summary"
+
+
+def validate_task_input(task_type: str, task_input: Any) -> tuple[bool, str]:
+    """Validate task input schema before creating a contract so requesters cannot pass malformed work."""
+    if not isinstance(task_input, dict):
+        return False, "Task input must be a JSON object"
+
+    if task_type == "clean":
+        csv_text = task_input.get("csv")
+        if not isinstance(csv_text, str) or not csv_text.strip():
+            return False, "Clean task input requires non-empty 'csv' string"
+        try:
+            header = next(csv.reader(io.StringIO(csv_text)))
+        except StopIteration:
+            return False, "Clean task CSV is empty"
+        if [h.strip() for h in header] != EXPECTED_COLUMNS:
+            return False, f"Invalid CSV header: expected {EXPECTED_COLUMNS}"
+        return True, "ok"
+
+    if task_type == "analyze":
+        rows = task_input.get("rows")
+        if not isinstance(rows, list) or not rows:
+            return False, "Analyze task input requires non-empty 'rows' list"
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict) or set(row.keys()) != CLEAN_ROW_KEYS:
+                return False, f"Analyze input row {idx} has invalid schema"
+            if not isinstance(row.get("quantity"), int) or row["quantity"] <= 0:
+                return False, f"Analyze input row {idx} has invalid quantity"
+            if not isinstance(row.get("unit_price_cents"), int) or row["unit_price_cents"] <= 0:
+                return False, f"Analyze input row {idx} has invalid unit_price_cents"
+            try:
+                date.fromisoformat(str(row.get("date", "")))
+            except ValueError:
+                return False, f"Analyze input row {idx} has invalid ISO date"
+        return True, "ok"
+
+    if task_type == "report":
+        analysis = task_input.get("analysis")
+        if not isinstance(analysis, dict) or set(analysis.keys()) != ANALYZE_KEYS:
+            return False, "Report task input requires valid 'analysis' object"
+        if not isinstance(analysis.get("total_revenue_cents"), int) or analysis["total_revenue_cents"] < 0:
+            return False, "Invalid total_revenue_cents in analysis"
+        if not isinstance(analysis.get("row_count"), int) or analysis["row_count"] < 0:
+            return False, "Invalid row_count in analysis"
+        if not isinstance(analysis.get("top_product"), str) or not analysis["top_product"]:
+            return False, "Invalid top_product in analysis"
+        by_reg = analysis.get("revenue_by_region")
+        if not isinstance(by_reg, dict) or any(not isinstance(v, int) for v in by_reg.values()):
+            return False, "Invalid revenue_by_region in analysis"
+        return True, "ok"
+
+    return False, f"Unknown task type: {task_type}"
 
 
 def verify_task(task_type: str, task_input: dict[str, Any], output: Any) -> tuple[bool, str]:

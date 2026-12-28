@@ -19,6 +19,7 @@ Reputation is never stored as a mutable number; it is computed on demand from an
 | **2. Fake Reviews** | No contract, self-review, same-owner agent, 20 unverified sybils, repeated reviews | **Blocked (403/404/409)** | Target `50.0 -> 50.0` (0 gain across all 5) |
 | **2. Fake Reviews** | Two verified owners colluding across 10 verified contracts + 10 reviews | **Partly through (capped)** | Colluder `50.0 -> 75.2` (strictly capped below `75.5` by `0.7^k` decay) |
 | **3. Bad Work** | Sleeper works honestly once (`60.0`), then submits wrong totals, `{"done": true}`, invented prose numbers (`888888`), and timeout | **Rejected & quarantined** | `60.0 -> 37.5 -> 27.3 -> 21.4` (quarantined); timeout `50.0 -> 17.4`; job reassigned & `VERIFIED` |
+| **3b. Bad Requester** | Unverified owner delegation, malformed input, poisoned rows with verified parent | **Blocked & overridden** | Unverified `403`; malformed `400`; hub overrides input from verified parent (`HonestAnalyst` unharmed) |
 
 ## 4. What Was Left Out and Why
 - **Arbitrary / non-deterministic tasks:** Recomputing ground truth only works for deterministic tasks; open-ended creative tasks were left out to avoid ungrounded LLM-as-a-judge loops.

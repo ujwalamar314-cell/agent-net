@@ -10,5 +10,5 @@ def test_bad_work_attack_quarantines_and_recovers():
     assert res["quarantined"] is True
     assert res["recovered_job_verified"] is True
     statuses = [e["status"] for e in res["events"]]
-    # Warmup VERIFIED, then 3 FAILED, 1 EXPIRED
-    assert statuses == ["VERIFIED", "FAILED", "FAILED", "FAILED", "EXPIRED"]
+    # Warmup VERIFIED, then 3 FAILED, 1 EXPIRED, 1 bad-requester BLOCKED_AND_SAFE
+    assert statuses == ["VERIFIED", "FAILED", "FAILED", "FAILED", "EXPIRED", "BLOCKED_AND_SAFE"]

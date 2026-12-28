@@ -394,10 +394,12 @@
 
     async function refresh() {
       try {
+        const token = tokenInput.value.trim();
+        const auditOpts = token ? { headers: { "X-Admin-Token": token } } : {};
         const [stResp, agResp, auResp] = await Promise.all([
           fetch("/status"),
           fetch("/agents"),
-          fetch("/audit?limit=40")
+          fetch("/audit?limit=40", auditOpts)
         ]);
         if (stResp.ok) {
           const st = await stResp.json();

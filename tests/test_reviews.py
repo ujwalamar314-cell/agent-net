@@ -116,13 +116,20 @@ def test_review_rejection_rules_and_escaping(tmp_path: Path):
         "/reviews", json_body={"contract_id": c_fail["contract_id"], "rating": 1, "comment": "nice fail"}
     ).status_code == 400
 
-    # Unverified owner cannot review
+    # Unverified owner cannot delegate, and cannot review even if a contract existed
+    assert usdk.post(
+        "/contracts/delegate",
+        json_body={"job_id": "j4", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+    ).status_code == 403
+    client.post(f"/admin/owners/{ou}/verify", headers={"X-Admin-Token": token})
     c_unv = usdk.post(
         "/contracts/delegate",
         json_body={"job_id": "j4", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c_unv['contract_id']}/accept")
     wsdk.post(f"/contracts/{c_unv['contract_id']}/submit", json_body={"output": analysis})
+    with app.state.db.write_tx() as conn:
+        conn.execute("UPDATE owners SET verified = 0 WHERE owner_id = ?", (ou,))
     assert usdk.post(
         "/reviews", json_body={"contract_id": c_unv["contract_id"], "rating": 1, "comment": "hi"}
     ).status_code == 403

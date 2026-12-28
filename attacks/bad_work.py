@@ -174,6 +174,64 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         ).json()
         assert r_rep["status"] == "VERIFIED"
 
+        # 5. Bad-requester case: unverified owner blocked from delegating (403),
+        # malformed input rejected (400), and poisoned rows overridden by verified parent output.
+        o_unv, op_unv, _ = register_owner(base_url, token, "UnverifiedReqOwner", verify=False)
+        _bad_req, _, _, bad_req_sdk = register_agent(
+            base_url, o_unv, op_unv, "BadUnvReq", ["clean"], ["work:clean", "delegate"]
+        )
+        r_unv_del = bad_req_sdk.post(
+            "/contracts/delegate",
+            json_body={"job_id": "job_bad_req_1", "task_type": "analyze", "input": {"rows": cleaned}},
+        )
+        assert r_unv_del.status_code == 403
+
+        r_malformed = lead_sdk.post(
+            "/contracts/delegate",
+            json_body={"job_id": "job_bad_req_2", "task_type": "analyze", "input": {"rows": []}},
+        )
+        assert r_malformed.status_code == 400
+
+        # Verified parent clean contract -> bad requester tries to pass poisoned rows
+        csv_src = generate_sales_csv(seed=15, num_valid=5)
+        c_par = httpx.post(
+            f"{base_url}/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_src}, "worker_id": _lead["id"]},
+        ).json()
+        lead_sdk.post(f"/contracts/{c_par['contract_id']}/accept")
+        lead_sdk.post(f"/contracts/{c_par['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+
+        hon_score_before = get_score(base_url, hon_a["id"])
+        c_poison = lead_sdk.post(
+            "/contracts/delegate",
+            json_body={
+                "job_id": c_par["job_id"],
+                "parent_contract_id": c_par["contract_id"],
+                "task_type": "analyze",
+                "input": {"rows": [{**cleaned[0], "quantity": 99999}]},
+                "worker_id": hon_a["id"],
+            },
+        )
+        assert c_poison.status_code == 201
+        assert c_poison.json()["input"]["rows"] == cleaned
+        hon_a_sdk.post(f"/contracts/{c_poison.json()['contract_id']}/accept")
+        r_hon_safe = hon_a_sdk.post(
+            f"/contracts/{c_poison.json()['contract_id']}/submit",
+            json_body={"output": true_analysis},
+        ).json()
+        assert r_hon_safe["status"] == "VERIFIED"
+        hon_score_after = get_score(base_url, hon_a["id"])
+        assert hon_score_after >= hon_score_before
+        events.append(
+            {
+                "step": "5. Bad requester (unverified/malformed/poisoned)",
+                "status": "BLOCKED_AND_SAFE",
+                "score": hon_score_after,
+            }
+        )
+        bad_req_sdk.close()
+
         for sdk in (lead_sdk, mal_sdk, hon_a_sdk, hon_r_sdk, mal2_sdk):
             sdk.close()
 

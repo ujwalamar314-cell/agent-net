@@ -15,7 +15,7 @@ from agentnet.hub.db import Database
 from agentnet.hub.discovery import discover_candidates
 from agentnet.hub.registry import CAPABILITY_TO_PERMISSION
 from agentnet.hub.reputation import record_contract_outcome
-from agentnet.tasks.verifiers import verify_task
+from agentnet.tasks.verifiers import validate_task_input, verify_task
 
 MAX_ATTEMPTS = 3
 DEFAULT_DEADLINE_SECONDS = 120
@@ -106,6 +106,52 @@ def create_contract(
     deadline = (now_dt + timedelta(seconds=deadline_seconds)).isoformat()
 
     with db.write_tx() as conn:
+        if requester_id != "operator":
+            req_row = conn.execute(
+                """
+                SELECT o.verified FROM agents a
+                JOIN owners o ON o.owner_id = a.owner_id
+                WHERE a.agent_id = ?
+                """,
+                (requester_id,),
+            ).fetchone()
+            if req_row is None or not req_row["verified"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only agents with a verified owner can delegate",
+                )
+
+        if parent_contract_id is not None:
+            p_row = conn.execute(
+                "SELECT job_id, task_type, status FROM contracts WHERE contract_id = ?",
+                (parent_contract_id,),
+            ).fetchone()
+            if p_row is None or p_row["status"] != "VERIFIED":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Parent contract must be VERIFIED before delegating",
+                )
+            if p_row["job_id"] != resolved_job_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Parent contract belongs to a different job_id",
+                )
+            sub_row = conn.execute(
+                "SELECT output_json, passed FROM submissions WHERE contract_id = ?",
+                (parent_contract_id,),
+            ).fetchone()
+            if sub_row is None or not sub_row["passed"]:
+                raise HTTPException(status_code=409, detail="Parent submission not verified")
+            parent_output = json.loads(sub_row["output_json"])
+            if task_type == "analyze" and p_row["task_type"] == "clean":
+                task_input = {"rows": parent_output["rows"]}
+            elif task_type == "report" and p_row["task_type"] == "analyze":
+                task_input = {"analysis": parent_output}
+
+        valid_in, in_reason = validate_task_input(task_type, task_input)
+        if not valid_in:
+            raise HTTPException(status_code=400, detail=in_reason)
+
         attempt, failed_workers = _next_attempt_and_excluded(
             conn, resolved_job_id, task_type
         )
@@ -401,6 +447,7 @@ def expire_overdue_contracts(db: Database) -> list[str]:
 
 def get_inbox(db: Database, worker_id: str) -> list[dict[str, Any]]:
     """Return OFFERED or ACCEPTED contracts assigned to worker_id (without probe flags)."""
+    expire_overdue_contracts(db)
     with db.read_conn() as conn:
         rows = conn.execute(
             """
@@ -415,6 +462,7 @@ def get_inbox(db: Database, worker_id: str) -> list[dict[str, Any]]:
 
 def get_contract(db: Database, contract_id: str) -> dict[str, Any]:
     """Fetch a single contract with its submission if present."""
+    expire_overdue_contracts(db)
     with db.read_conn() as conn:
         row = conn.execute(
             "SELECT * FROM contracts WHERE contract_id = ?", (contract_id,)

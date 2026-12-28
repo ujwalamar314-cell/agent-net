@@ -113,6 +113,9 @@ def register_owner(db: Database, name: str, public_key: str) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name or len(clean_name) > 64:
         raise HTTPException(status_code=400, detail="Owner name must be 1-64 characters")
+    norm_name = normalize_name(clean_name)
+    if not norm_name:
+        raise HTTPException(status_code=400, detail="Owner name must contain alphanumeric characters")
     try:
         owner_id = derive_owner_id(public_key)
     except ValueError as exc:
@@ -127,12 +130,18 @@ def register_owner(db: Database, name: str, public_key: str) -> dict[str, Any]:
         if existing is not None:
             raise HTTPException(status_code=409, detail="Owner public key already registered")
 
+        if conn.execute(
+            "SELECT 1 FROM owners WHERE normalized_name = ?",
+            (norm_name,),
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="Owner name (or lookalike) already exists")
+
         conn.execute(
             """
-            INSERT INTO owners (owner_id, name, public_key, verified, created_at)
-            VALUES (?, ?, ?, 0, ?)
+            INSERT INTO owners (owner_id, name, normalized_name, public_key, verified, created_at)
+            VALUES (?, ?, ?, ?, 0, ?)
             """,
-            (owner_id, clean_name, public_key, now),
+            (owner_id, clean_name, norm_name, public_key, now),
         )
         append_audit(
             conn,
