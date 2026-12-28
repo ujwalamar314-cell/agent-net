@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.env
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+keys/
+agent_keys/
+.agentnet_keys/
