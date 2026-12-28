@@ -112,18 +112,32 @@ def test_pair_decay_same_owner_unverified_and_whitewashing(tmp_path: Path):
     o1, op1 = _make_owner(client, token, "SameOwner", verify=True)
     req_a, req_sdk = _make_agent(client, o1, op1, "ReqSame", ["clean"], ["work:clean", "delegate"])
     wrk_a, wrk_sdk = _make_agent(client, o1, op1, "WrkSame", ["analyze"], ["work:analyze"])
-    cleaned = clean_sales_csv(generate_sales_csv(seed=11, num_valid=3))
+    csv_11 = generate_sales_csv(seed=11, num_valid=3)
+    cleaned = clean_sales_csv(csv_11)
+
+    def _clean_parent(r_id: str, r_sdk: AgentClient) -> tuple[str, str]:
+        pj = client.post(
+            "/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_11}, "worker_id": r_id},
+        ).json()
+        r_sdk.post(f"/contracts/{pj['contract_id']}/accept")
+        r_sdk.post(f"/contracts/{pj['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+        return pj["job_id"], pj["contract_id"]
+
+    j_s1, p_s1 = _clean_parent(req_a["id"], req_sdk)
     c_same = req_sdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "job_same", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk_a["id"]},
+        json_body={"job_id": j_s1, "parent_contract_id": p_s1, "task_type": "analyze", "worker_id": wrk_a["id"]},
     ).json()
     wrk_sdk.post(f"/contracts/{c_same['contract_id']}/accept")
     wrk_sdk.post(f"/contracts/{c_same['contract_id']}/submit", json_body={"output": {"total_revenue_cents": 0}})
     # Wait: submit valid output for same-owner test
     from agentnet.tasks.rules import analyze_cleaned_rows
+    j_s2, p_s2 = _clean_parent(req_a["id"], req_sdk)
     c_same2 = req_sdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "job_same2", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk_a["id"]},
+        json_body={"job_id": j_s2, "parent_contract_id": p_s2, "task_type": "analyze", "worker_id": wrk_a["id"]},
     ).json()
     wrk_sdk.post(f"/contracts/{c_same2['contract_id']}/accept")
     wrk_sdk.post(f"/contracts/{c_same2['contract_id']}/submit", json_body={"output": analyze_cleaned_rows(cleaned)})
@@ -140,10 +154,11 @@ def test_pair_decay_same_owner_unverified_and_whitewashing(tmp_path: Path):
     o3, op3 = _make_owner(client, token, "WrkOwner", verify=True)
     ra, rsdk = _make_agent(client, o2, op2, "ReqDec", ["clean"], ["work:clean", "delegate"])
     wa, wsdk = _make_agent(client, o3, op3, "WrkDec", ["analyze"], ["work:analyze"])
-    for idx in range(2):
+    for _idx in range(2):
+        jd, pd = _clean_parent(ra["id"], rsdk)
         d = rsdk.post(
             "/contracts/delegate",
-            json_body={"job_id": f"job_dec_{idx}", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wa["id"]},
+            json_body={"job_id": jd, "parent_contract_id": pd, "task_type": "analyze", "worker_id": wa["id"]},
         ).json()
         wsdk.post(f"/contracts/{d['contract_id']}/accept")
         wsdk.post(f"/contracts/{d['contract_id']}/submit", json_body={"output": analyze_cleaned_rows(cleaned)})

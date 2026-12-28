@@ -72,7 +72,7 @@ class DelegateContractRequest(BaseModel):
     job_id: str = Field(..., min_length=1, max_length=64)
     parent_contract_id: str | None = Field(default=None, max_length=64)
     task_type: str = Field(..., min_length=1, max_length=32)
-    input: dict[str, Any]
+    input: dict[str, Any] | None = None
     worker_id: str | None = Field(default=None, max_length=64)
     deadline_seconds: int = Field(default=120, ge=1, le=3600)
 
@@ -308,7 +308,7 @@ def create_app(
             db,
             requester_id=agent["agent_id"],
             task_type=body.task_type,
-            task_input=body.input,
+            task_input=body.input or {},
             job_id=body.job_id,
             parent_contract_id=body.parent_contract_id,
             worker_id=body.worker_id,

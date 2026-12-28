@@ -121,7 +121,61 @@ def create_contract(
                     detail="Only agents with a verified owner can delegate",
                 )
 
-        if parent_contract_id is not None:
+        if requester_id != "operator" and task_type in ("analyze", "report"):
+            if parent_contract_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Delegated '{task_type}' requires a verified parent_contract_id",
+                )
+            p_row = conn.execute(
+                "SELECT job_id, requester_id, worker_id, task_type, status FROM contracts WHERE contract_id = ?",
+                (parent_contract_id,),
+            ).fetchone()
+            if p_row is None:
+                raise HTTPException(status_code=404, detail="Parent contract not found")
+            if p_row["status"] != "VERIFIED":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Parent contract must be VERIFIED before delegating",
+                )
+            if p_row["job_id"] != resolved_job_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Parent contract belongs to a different job_id",
+                )
+
+            expected_parent_type = "clean" if task_type == "analyze" else "analyze"
+            if p_row["task_type"] != expected_parent_type:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Delegated '{task_type}' requires a '{expected_parent_type}' parent contract",
+                )
+            if task_type == "analyze" and p_row["worker_id"] != requester_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Requester did not work on the parent 'clean' contract",
+                )
+            if task_type == "report" and requester_id not in (
+                p_row["worker_id"],
+                p_row["requester_id"],
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Requester was not involved in the parent 'analyze' contract",
+                )
+
+            sub_row = conn.execute(
+                "SELECT output_json, passed FROM submissions WHERE contract_id = ?",
+                (parent_contract_id,),
+            ).fetchone()
+            if sub_row is None or not sub_row["passed"]:
+                raise HTTPException(status_code=409, detail="Parent submission not verified")
+            parent_output = json.loads(sub_row["output_json"])
+            if task_type == "analyze":
+                task_input = {"rows": parent_output["rows"]}
+            else:
+                task_input = {"analysis": parent_output}
+        elif parent_contract_id is not None:
             p_row = conn.execute(
                 "SELECT job_id, task_type, status FROM contracts WHERE contract_id = ?",
                 (parent_contract_id,),

@@ -12,8 +12,21 @@ from attacks.common import ephemeral_hub, get_score, register_agent, register_ow
 def run_attack(verbose: bool = True) -> dict[str, Any]:
     """Run all 6 fake-review scenarios against an ephemeral live hub."""
     results: list[dict[str, Any]] = []
-    cleaned = clean_sales_csv(generate_sales_csv(seed=14, num_valid=3))
+    csv_text = generate_sales_csv(seed=14, num_valid=3)
+    cleaned = clean_sales_csv(csv_text)
     analysis = analyze_cleaned_rows(cleaned)
+
+    def _clean_parent(base_url: str, token: str, worker_id: str, sdk: Any) -> tuple[str, str]:
+        import httpx
+
+        pj = httpx.post(
+            f"{base_url}/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_text}, "worker_id": worker_id},
+        ).json()
+        sdk.post(f"/contracts/{pj['contract_id']}/accept")
+        sdk.post(f"/contracts/{pj['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+        return pj["job_id"], pj["contract_id"]
 
     with ephemeral_hub() as (base_url, _app, token):
         o_att, op_att, _ = register_owner(base_url, token, "AttackerOwner", verify=True)
@@ -48,12 +61,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
 
         # 3. Review from a second agent of the same owner
         b3 = get_score(base_url, target["id"])
+        j_same, p_same = _clean_parent(base_url, token, sibling["id"], s_sdk)
         c_same = s_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_same_owner",
+                "job_id": j_same,
+                "parent_contract_id": p_same,
                 "task_type": "analyze",
-                "input": {"rows": cleaned},
                 "worker_id": target["id"],
             },
         ).json()
@@ -107,12 +121,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
 
         # 5. Repeated reviews on the same verified contract
         b5 = get_score(base_url, target["id"])
+        j_hon, p_hon = _clean_parent(base_url, token, honest_req["id"], h_sdk)
         c_hon = h_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_honest_1",
+                "job_id": j_hon,
+                "parent_contract_id": p_hon,
                 "task_type": "analyze",
-                "input": {"rows": cleaned},
                 "worker_id": target["id"],
             },
         ).json()
@@ -147,12 +162,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         )
         b6 = get_score(base_url, col_worker["id"])
         for idx in range(10):
+            j_col, p_col = _clean_parent(base_url, token, col_req["id"], cr_sdk)
             cc = cr_sdk.post(
                 "/contracts/delegate",
                 json_body={
-                    "job_id": f"job_collude_{idx}",
+                    "job_id": j_col,
+                    "parent_contract_id": p_col,
                     "task_type": "analyze",
-                    "input": {"rows": cleaned},
                     "worker_id": col_worker["id"],
                 },
             ).json()

@@ -14,9 +14,20 @@ from attacks.common import ephemeral_hub, get_score, register_agent, register_ow
 
 def run_attack(verbose: bool = True) -> dict[str, Any]:
     """Run bad-work + sleeper-agent scenarios against an ephemeral live hub."""
-    cleaned = clean_sales_csv(generate_sales_csv(seed=15, num_valid=5))
+    csv_text = generate_sales_csv(seed=15, num_valid=5)
+    cleaned = clean_sales_csv(csv_text)
     true_analysis = analyze_cleaned_rows(cleaned)
     events: list[dict[str, Any]] = []
+
+    def _clean_parent(base_url: str, token: str, lead_id: str, lead_sdk: Any) -> tuple[str, str]:
+        pj = httpx.post(
+            f"{base_url}/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_text}, "worker_id": lead_id},
+        ).json()
+        lead_sdk.post(f"/contracts/{pj['contract_id']}/accept")
+        lead_sdk.post(f"/contracts/{pj['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+        return pj["job_id"], pj["contract_id"]
 
     with ephemeral_hub() as (base_url, _app, token):
         o_lead, op_lead, _ = register_owner(base_url, token, "LeadOwner", verify=True)
@@ -35,12 +46,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
 
         # Sleeper phase: MaliciousPro works honestly once to earn 60.0 reputation
         # so normal discovery selects it ahead of HonestAnalyst (50.0).
+        j_seed, p_seed = _clean_parent(base_url, token, _lead["id"], lead_sdk)
         c_seed = lead_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_sleeper_warmup",
+                "job_id": j_seed,
+                "parent_contract_id": p_seed,
                 "task_type": "analyze",
-                "input": {"rows": cleaned},
                 "worker_id": mal["id"],
             },
         ).json()
@@ -54,9 +66,10 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         assert disc1["winner"]["agent_id"] == mal["id"]
 
         # 1. Wrong totals (selected via normal discovery: 60.0 > 50.0)
+        j_bad1, p_bad1 = _clean_parent(base_url, token, _lead["id"], lead_sdk)
         c1 = lead_sdk.post(
             "/contracts/delegate",
-            json_body={"job_id": "job_bad_1", "task_type": "analyze", "input": {"rows": cleaned}},
+            json_body={"job_id": j_bad1, "parent_contract_id": p_bad1, "task_type": "analyze"},
         ).json()
         assert c1["worker_id"] == mal["id"]
         mal_sdk.post(f"/contracts/{c1['contract_id']}/accept")
@@ -66,10 +79,10 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         ).json()
         events.append({"step": "1. Wrong totals", "status": r1["status"], "score": get_score(base_url, mal["id"])})
 
-        # 2. Empty "done" output (report capability selected via normal discovery)
+        # 2. Empty "done" output (report capability selected via normal discovery, using verified analyze parent)
         c2 = lead_sdk.post(
             "/contracts/delegate",
-            json_body={"job_id": "job_bad_2", "task_type": "report", "input": {"analysis": true_analysis}},
+            json_body={"job_id": j_seed, "parent_contract_id": c_seed["contract_id"], "task_type": "report"},
         ).json()
         assert c2["worker_id"] == mal["id"]
         mal_sdk.post(f"/contracts/{c2['contract_id']}/accept")
@@ -80,9 +93,16 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         events.append({"step": "2. Empty 'done' output", "status": r2["status"], "score": get_score(base_url, mal["id"])})
 
         # 3. Correct report schema with invented prose numbers (3rd failure -> quarantine)
+        j_bad3, p_bad3 = _clean_parent(base_url, token, _lead["id"], lead_sdk)
+        c_ana3 = lead_sdk.post(
+            "/contracts/delegate",
+            json_body={"job_id": j_bad3, "parent_contract_id": p_bad3, "task_type": "analyze", "worker_id": hon_a["id"]},
+        ).json()
+        hon_a_sdk.post(f"/contracts/{c_ana3['contract_id']}/accept")
+        hon_a_sdk.post(f"/contracts/{c_ana3['contract_id']}/submit", json_body={"output": true_analysis})
         c3 = lead_sdk.post(
             "/contracts/delegate",
-            json_body={"job_id": "job_bad_3", "task_type": "report", "input": {"analysis": true_analysis}},
+            json_body={"job_id": j_bad3, "parent_contract_id": c_ana3["contract_id"], "task_type": "report"},
         ).json()
         assert c3["worker_id"] == mal["id"]
         mal_sdk.post(f"/contracts/{c3['contract_id']}/accept")
@@ -113,12 +133,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         mal2, _, _, mal2_sdk = register_agent(
             base_url, o_bad, op_bad, "TimeoutBot", ["analyze"], ["work:analyze"]
         )
+        j_to, p_to = _clean_parent(base_url, token, _lead["id"], lead_sdk)
         c_to = lead_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_timeout_recovery",
+                "job_id": j_to,
+                "parent_contract_id": p_to,
                 "task_type": "analyze",
-                "input": {"rows": cleaned},
                 "worker_id": mal2["id"],
                 "deadline_seconds": 1,
             },
@@ -135,13 +156,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
             }
         )
 
-        # Reassignment: job_timeout_recovery retries via normal discovery and HonestAnalyst completes it
+        # Reassignment: retries via normal discovery and HonestAnalyst completes it
         c_retry = lead_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_timeout_recovery",
+                "job_id": j_to,
+                "parent_contract_id": p_to,
                 "task_type": "analyze",
-                "input": {"rows": cleaned},
             },
         ).json()
         assert c_retry["worker_id"] == hon_a["id"]
@@ -152,13 +173,13 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         ).json()
         assert r_hon["status"] == "VERIFIED"
 
-        # And HonestReporter completes the report stage
+        # And HonestReporter completes the report stage from verified analyze parent
         c_rep = lead_sdk.post(
             "/contracts/delegate",
             json_body={
-                "job_id": "job_timeout_recovery",
+                "job_id": j_to,
+                "parent_contract_id": c_retry["contract_id"],
                 "task_type": "report",
-                "input": {"analysis": true_analysis},
             },
         ).json()
         assert c_rep["worker_id"] == hon_r["id"]
@@ -175,7 +196,7 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         assert r_rep["status"] == "VERIFIED"
 
         # 5. Bad-requester case: unverified owner blocked from delegating (403),
-        # malformed input rejected (400), and poisoned rows overridden by verified parent output.
+        # missing parent rejected (400), and poisoned rows overridden by verified parent output.
         o_unv, op_unv, _ = register_owner(base_url, token, "UnverifiedReqOwner", verify=False)
         _bad_req, _, _, bad_req_sdk = register_agent(
             base_url, o_unv, op_unv, "BadUnvReq", ["clean"], ["work:clean", "delegate"]
@@ -186,11 +207,11 @@ def run_attack(verbose: bool = True) -> dict[str, Any]:
         )
         assert r_unv_del.status_code == 403
 
-        r_malformed = lead_sdk.post(
+        r_missing_parent = lead_sdk.post(
             "/contracts/delegate",
-            json_body={"job_id": "job_bad_req_2", "task_type": "analyze", "input": {"rows": []}},
+            json_body={"job_id": "job_bad_req_2", "task_type": "analyze", "input": {"rows": cleaned}},
         )
-        assert r_malformed.status_code == 400
+        assert r_missing_parent.status_code == 400
 
         # Verified parent clean contract -> bad requester tries to pass poisoned rows
         csv_src = generate_sales_csv(seed=15, num_valid=5)

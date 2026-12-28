@@ -131,7 +131,15 @@ def test_max_three_attempts_and_retry_excludes_failed_worker(tmp_path: Path):
 
     csv_text = generate_sales_csv(seed=3, num_valid=4)
     cleaned = clean_sales_csv(csv_text)
-    job_id = "job_retry_test"
+    pjob = client.post(
+        "/admin/jobs",
+        headers={"X-Admin-Token": token},
+        json={"task_type": "clean", "input": {"csv": csv_text}, "worker_id": lead["id"]},
+    ).json()
+    lead_sdk.post(f"/contracts/{pjob['contract_id']}/accept")
+    lead_sdk.post(f"/contracts/{pjob['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+    job_id = pjob["job_id"]
+    parent_cid = pjob["contract_id"]
 
     sdks = {w1["id"]: sdk1, w2["id"]: sdk2, w3["id"]: sdk3}
     seen_workers = []
@@ -139,7 +147,7 @@ def test_max_three_attempts_and_retry_excludes_failed_worker(tmp_path: Path):
     for attempt in range(1, 4):
         d = lead_sdk.post(
             "/contracts/delegate",
-            json_body={"job_id": job_id, "task_type": "analyze", "input": {"rows": cleaned}},
+            json_body={"job_id": job_id, "parent_contract_id": parent_cid, "task_type": "analyze"},
         )
         assert d.status_code == 201
         ctr = d.json()
@@ -154,7 +162,7 @@ def test_max_three_attempts_and_retry_excludes_failed_worker(tmp_path: Path):
     # 4th attempt must be rejected
     d4 = lead_sdk.post(
         "/contracts/delegate",
-        json_body={"job_id": job_id, "task_type": "analyze", "input": {"rows": cleaned}},
+        json_body={"job_id": job_id, "parent_contract_id": parent_cid, "task_type": "analyze"},
     )
     assert d4.status_code == 409
     assert "maximum 3 attempts" in d4.json()["detail"].lower()

@@ -55,15 +55,27 @@ def test_review_rejection_rules_and_escaping(tmp_path: Path):
     no_rev, nrsdk = _mk_agent(client, o1, op1, "NoRev", ["clean"], ["work:clean", "delegate"])
     wrk, wsdk = _mk_agent(client, o2, op2, "Wrk", ["analyze"], ["work:analyze"])
     other, osdk = _mk_agent(client, o3, op3, "Other", ["analyze"], ["work:analyze", "review"])
-    unver, usdk = _mk_agent(client, ou, opu, "Unver", ["analyze"], ["work:analyze", "delegate", "review"])
+    unver, usdk = _mk_agent(client, ou, opu, "Unver", ["clean", "analyze"], ["work:clean", "work:analyze", "delegate", "review"])
 
-    cleaned = clean_sales_csv(generate_sales_csv(seed=5, num_valid=3))
+    csv_5 = generate_sales_csv(seed=5, num_valid=3)
+    cleaned = clean_sales_csv(csv_5)
     analysis = analyze_cleaned_rows(cleaned)
 
+    def _clean_parent(r_id: str, r_sdk: AgentClient) -> tuple[str, str]:
+        pj = client.post(
+            "/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_5}, "worker_id": r_id},
+        ).json()
+        r_sdk.post(f"/contracts/{pj['contract_id']}/accept")
+        r_sdk.post(f"/contracts/{pj['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+        return pj["job_id"], pj["contract_id"]
+
     # Create and verify contract
+    j1, p1 = _clean_parent(req["id"], rsdk)
     c = rsdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "j1", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": j1, "parent_contract_id": p1, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     cid = c["contract_id"]
 
@@ -77,9 +89,10 @@ def test_review_rejection_rules_and_escaping(tmp_path: Path):
     assert osdk.post("/reviews", json_body={"contract_id": cid, "rating": 1, "comment": "not mine"}).status_code == 403
 
     # Missing review permission rejected
+    j2, p2 = _clean_parent(no_rev["id"], nrsdk)
     c_no_perm = nrsdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "j2", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": j2, "parent_contract_id": p2, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c_no_perm['contract_id']}/accept")
     wsdk.post(f"/contracts/{c_no_perm['contract_id']}/submit", json_body={"output": analysis})
@@ -106,9 +119,10 @@ def test_review_rejection_rules_and_escaping(tmp_path: Path):
     ).status_code == 409
 
     # Failed contract cannot receive positive review
+    j3, p3 = _clean_parent(req["id"], rsdk)
     c_fail = rsdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "j3", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": j3, "parent_contract_id": p3, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c_fail['contract_id']}/accept")
     wsdk.post(f"/contracts/{c_fail['contract_id']}/submit", json_body={"output": {"bad": 1}})
@@ -119,12 +133,13 @@ def test_review_rejection_rules_and_escaping(tmp_path: Path):
     # Unverified owner cannot delegate, and cannot review even if a contract existed
     assert usdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "j4", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": "j4", "parent_contract_id": p3, "task_type": "analyze", "worker_id": wrk["id"]},
     ).status_code == 403
     client.post(f"/admin/owners/{ou}/verify", headers={"X-Admin-Token": token})
+    j4, p4 = _clean_parent(unver["id"], usdk)
     c_unv = usdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "j4", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": j4, "parent_contract_id": p4, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c_unv['contract_id']}/accept")
     wsdk.post(f"/contracts/{c_unv['contract_id']}/submit", json_body={"output": analysis})
@@ -144,19 +159,32 @@ def test_reviews_cannot_outweigh_verified_results(tmp_path: Path):
     o2, op2 = _mk_owner(client, token, "O2", verify=True)
     req, rsdk = _mk_agent(client, o1, op1, "Req", ["clean"], ["work:clean", "delegate", "review"])
     wrk, wsdk = _mk_agent(client, o2, op2, "Wrk", ["analyze"], ["work:analyze"])
-    cleaned = clean_sales_csv(generate_sales_csv(seed=6, num_valid=3))
+    csv_6 = generate_sales_csv(seed=6, num_valid=3)
+    cleaned = clean_sales_csv(csv_6)
+
+    def _clean_parent(r_id: str, r_sdk: AgentClient) -> tuple[str, str]:
+        pj = client.post(
+            "/admin/jobs",
+            headers={"X-Admin-Token": token},
+            json={"task_type": "clean", "input": {"csv": csv_6}, "worker_id": r_id},
+        ).json()
+        r_sdk.post(f"/contracts/{pj['contract_id']}/accept")
+        r_sdk.post(f"/contracts/{pj['contract_id']}/submit", json_body={"output": {"rows": cleaned}})
+        return pj["job_id"], pj["contract_id"]
 
     # 1 verified failure (b += 3.0) + 1 verified success (a += 1.0) + 1 positive review (a += 0.25)
+    jf, pf = _clean_parent(req["id"], rsdk)
     c1 = rsdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "jf", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": jf, "parent_contract_id": pf, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c1['contract_id']}/accept")
     wsdk.post(f"/contracts/{c1['contract_id']}/submit", json_body={"output": {"bad": 1}})
 
+    js, ps = _clean_parent(req["id"], rsdk)
     c2 = rsdk.post(
         "/contracts/delegate",
-        json_body={"job_id": "js", "task_type": "analyze", "input": {"rows": cleaned}, "worker_id": wrk["id"]},
+        json_body={"job_id": js, "parent_contract_id": ps, "task_type": "analyze", "worker_id": wrk["id"]},
     ).json()
     wsdk.post(f"/contracts/{c2['contract_id']}/accept")
     wsdk.post(f"/contracts/{c2['contract_id']}/submit", json_body={"output": analyze_cleaned_rows(cleaned)})

@@ -16,11 +16,13 @@ def _delegate_and_wait(
     job_id: str,
     parent_contract_id: str,
     task_type: str,
-    task_input: dict[str, Any],
+    task_input: dict[str, Any] | None = None,
     poll_interval: float = 0.2,
     timeout: float = 30.0,
-) -> dict[str, Any]:
+    deadline_seconds: int = 10,
+) -> tuple[str, dict[str, Any]]:
     """Discover a worker, delegate a contract, and wait for VERIFIED (retrying up to 3 times)."""
+    effective_deadline = min(deadline_seconds, max(1, int(timeout) - 1))
     exclude_ids: list[str] = []
     for _attempt in range(3):
         disc = sdk.post(
@@ -39,8 +41,9 @@ def _delegate_and_wait(
                 "job_id": job_id,
                 "parent_contract_id": parent_contract_id,
                 "task_type": task_type,
-                "input": task_input,
+                "input": task_input or {},
                 "worker_id": worker_id,
+                "deadline_seconds": effective_deadline,
             },
         )
         deleg.raise_for_status()
@@ -53,7 +56,7 @@ def _delegate_and_wait(
                 detail = detail_resp.json()
                 status = detail["status"]
                 if status == "VERIFIED":
-                    return detail["submission"]["output"]
+                    return child_cid, detail["submission"]["output"]
                 if status in ("FAILED", "EXPIRED", "CANCELLED"):
                     exclude_ids.append(worker_id)
                     break
@@ -82,7 +85,7 @@ def handle_clean_and_orchestrate(sdk: AgentClient, contract: dict[str, Any]) -> 
     # Only orchestrate downstream stages when this is a full pipeline job
     if contract["input"].get("pipeline", True):
         verified_rows = sub_data["output"]["rows"]
-        analysis = _delegate_and_wait(
+        analyze_cid, analysis = _delegate_and_wait(
             sdk,
             job_id=job_id,
             parent_contract_id=cid,
@@ -92,7 +95,7 @@ def handle_clean_and_orchestrate(sdk: AgentClient, contract: dict[str, Any]) -> 
         _delegate_and_wait(
             sdk,
             job_id=job_id,
-            parent_contract_id=cid,
+            parent_contract_id=analyze_cid,
             task_type="report",
             task_input={"analysis": analysis},
         )
