@@ -15,10 +15,10 @@
 - [x] Step 10: Demo (**M2**)
 - [x] Step 11: Reputation
 - [x] Step 12: Peer reviews (**M3**)
-- [ ] Step 13: Attack 1, impersonation
-- [ ] Step 14: Attack 2, fake reviews
-- [ ] Step 15: Attack 3, bad work
-- [ ] Step 16: Bonus, mystery shopper probes (**M4**)
+- [x] Step 13: Attack 1, impersonation
+- [x] Step 14: Attack 2, fake reviews
+- [x] Step 15: Attack 3, bad work
+- [x] Step 16: Bonus, mystery shopper probes (**M4**)
 - [ ] Step 17: Dashboard (minimal)
 - [ ] Step 18: Hardening and code quality
 - [ ] Step 19: Documentation and demo material
@@ -41,6 +41,10 @@
 | Repeatable CLI demo | `agentnet/demo.py`, `run.py` (`demo`) | `tests/test_demo.py` |
 | Append-only reputation, pair decay & quarantine | `agentnet/hub/reputation.py`, `agentnet/hub/registry.py` | `tests/test_reputation.py` |
 | Peer reviews & HTML escaping | `agentnet/hub/reviews.py`, `agentnet/hub/app.py` | `tests/test_reviews.py` |
+| Attack 1: Impersonation | `attacks/impersonation.py`, `attacks/common.py` | `tests/test_attack_impersonation.py` |
+| Attack 2: Fake reviews & collusion | `attacks/fake_reviews.py` | `tests/test_attack_fake_reviews.py` |
+| Attack 3: Bad work & sleeper agent | `attacks/bad_work.py` | `tests/test_attack_bad_work.py` |
+| Mystery-shopper probes (bonus) | `agentnet/hub/probes.py`, `agentnet/hub/app.py` | `tests/test_probes.py` |
 
 ## Decisions
 
@@ -54,3 +58,5 @@ _None._
 
 - **Audit log truncation:** Cutting entries off the end of the `audit` table is only detectable if the latest `entry_hash` is kept elsewhere.
 - **Verifier scope:** The verifier checks numbers and schema but not writing quality or misleading words; it recomputes answers, which only works for deterministic tasks.
+- **Stolen private key:** Cryptographic request authentication cannot detect a stolen private key; the remedy is operator suspension via `/admin/agents/{id}/suspend`.
+- **Mystery-shopper probes:** A clever agent might still guess a probe from timing or synthetic data patterns.

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from agentnet.hub import contracts, control, discovery, registry, reviews
+from agentnet.hub import contracts, control, discovery, probes, registry, reviews
 from agentnet.hub.control import require_active_and_permission
 from agentnet.hub.db import Database
 
@@ -81,6 +81,11 @@ class ReviewRequest(BaseModel):
     contract_id: str = Field(..., min_length=1, max_length=64)
     rating: int
     comment: str = Field(default="", max_length=512)
+
+
+class ProbeRequest(BaseModel):
+    agent_id: str | None = Field(default=None, max_length=64)
+    seed: int | None = None
 
 
 def create_app(
@@ -193,6 +198,14 @@ def create_app(
     @app.post("/admin/contracts/expire")
     def post_expire_contracts(_admin_actor: str = Depends(require_admin)):
         return {"expired": contracts.expire_overdue_contracts(db)}
+
+    @app.post("/admin/probes", status_code=201)
+    def post_admin_probe(
+        body: ProbeRequest | None = None,
+        admin_actor: str = Depends(require_admin),
+    ):
+        req = body or ProbeRequest()
+        return probes.send_probe(db, agent_id=req.agent_id, seed=req.seed, actor=admin_actor)
 
     @app.get("/contracts/inbox")
     def get_contracts_inbox(agent: dict = Depends(require_active_and_permission())):

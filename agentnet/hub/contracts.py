@@ -274,6 +274,7 @@ def submit_contract(
 ) -> dict[str, Any]:
     """Submit work for an ACCEPTED contract; hub verifies and updates state & reputation."""
     expired = False
+    unauthorized = False
     with db.write_tx() as conn:
         row = conn.execute(
             "SELECT * FROM contracts WHERE contract_id = ?", (contract_id,)
@@ -281,18 +282,38 @@ def submit_contract(
         if row is None:
             raise HTTPException(status_code=404, detail="Contract not found")
         if row["worker_id"] != worker_id:
-            raise HTTPException(status_code=403, detail="Only the assigned worker can submit")
-        if row["status"] != "ACCEPTED":
+            # Authenticated attacker tried to submit for another agent's contract: penalise attacker (+3 to b)
+            att_row = conn.execute(
+                "SELECT owner_id FROM agents WHERE agent_id = ?", (worker_id,)
+            ).fetchone()
+            if att_row is not None:
+                record_contract_outcome(
+                    conn,
+                    worker_id=worker_id,
+                    worker_owner_id=att_row["owner_id"],
+                    requester_owner_id=None,
+                    contract_id=contract_id,
+                    passed=False,
+                    reason=f"Unauthorized submit attempt on contract {contract_id} assigned to {row['worker_id']}",
+                )
+            append_audit(
+                conn,
+                actor=worker_id,
+                action="unauthorized_submit_attempt",
+                target=contract_id,
+                reason=f"Authenticated agent {worker_id} attempted to submit for {row['worker_id']}'s contract",
+            )
+            unauthorized = True
+        elif row["status"] != "ACCEPTED":
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot submit contract in state {row['status']}",
             )
-
-        now_dt = datetime.now(timezone.utc)
-        if now_dt > _parse_iso(row["deadline"]):
+        elif datetime.now(timezone.utc) > _parse_iso(row["deadline"]):
             _mark_expired(conn, row)
             expired = True
         else:
+            now_dt = datetime.now(timezone.utc)
             req_perm = CAPABILITY_TO_PERMISSION[row["task_type"]]
             w_row = conn.execute(
                 "SELECT permissions, owner_id FROM agents WHERE agent_id = ?", (worker_id,)
@@ -356,6 +377,8 @@ def submit_contract(
             res["verification"] = {"passed": passed, "reason": reason}
             res["output"] = output
 
+    if unauthorized:
+        raise HTTPException(status_code=403, detail="Only the assigned worker can submit")
     if expired:
         raise HTTPException(status_code=409, detail="Contract deadline has expired")
     return res

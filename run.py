@@ -27,9 +27,50 @@ def cmd_demo(_args: argparse.Namespace) -> int:
 
 
 def cmd_attack(args: argparse.Namespace) -> int:
-    """Run one or all security attack demonstrations."""
-    print(f"attack '{args.target}' not built yet")
-    return 0
+    """Run one or all security attack simulations and print a verdict table."""
+    from attacks import bad_work, fake_reviews, impersonation
+
+    targets = (
+        ["impersonation", "fake_reviews", "bad_work"]
+        if args.target == "all"
+        else [args.target]
+    )
+    verdicts: list[tuple[str, str]] = []
+    ok = True
+
+    for name in targets:
+        if name == "impersonation":
+            res = impersonation.run_attack(verbose=True)
+            passed = bool(res["all_blocked"])
+            verdicts.append(("impersonation", "PASS (6/6 blocked)" if passed else "FAIL"))
+            ok = ok and passed
+        elif name == "fake_reviews":
+            res = fake_reviews.run_attack(verbose=True)
+            c = res["cases"]
+            zero_ok = all(x["before"] == x["after"] for x in c[:5])
+            capped = 50.0 < c[5]["after"] <= 75.6
+            passed = zero_ok and capped
+            verdicts.append(
+                (
+                    "fake_reviews",
+                    f"PARTIAL (5/5 blocked, collusion capped at {c[5]['after']})"
+                    if passed
+                    else "FAIL",
+                )
+            )
+            ok = ok and passed
+        elif name == "bad_work":
+            res = bad_work.run_attack(verbose=True)
+            passed = bool(res["quarantined"] and res["recovered_job_verified"])
+            verdicts.append(
+                ("bad_work", "PASS (quarantined & recovered)" if passed else "FAIL")
+            )
+            ok = ok and passed
+
+    print("\n=== Attack Verdict Table ===")
+    for name, verdict in verdicts:
+        print(f"  {name:<16} | {verdict}")
+    return 0 if ok else 1
 
 
 def cmd_serve(_args: argparse.Namespace) -> int:
