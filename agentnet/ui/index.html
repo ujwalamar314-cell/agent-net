@@ -121,7 +121,7 @@
     button.primary {
       background: var(--color-electric-iris);
       color: var(--color-bone-white);
-      padding: 14px 20px;
+      padding: 12px 18px;
     }
     button.primary:hover {
       background: #926bff;
@@ -144,7 +144,7 @@
     .status-pill {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       font-size: 14px;
       font-weight: 600;
       letter-spacing: 0.025em;
@@ -162,8 +162,8 @@
     .status-pill.active .status-dot { background: var(--color-deep-verdant); }
     .status-pill.suspended { color: var(--color-saffron-spark); }
     .status-pill.suspended .status-dot { background: var(--color-saffron-spark); }
-    .status-pill.quarantined { color: var(--color-saffron-spark); }
-    .status-pill.quarantined .status-dot { background: var(--color-saffron-spark); }
+    .status-pill.quarantined { color: var(--color-silver-mist); }
+    .status-pill.quarantined .status-dot { background: var(--color-electric-iris); }
 
     .grid {
       display: grid;
@@ -383,7 +383,9 @@
         }
         head.appendChild(makeEl("span", "", e.action + " — " + e.actor + " -> " + e.target));
         top.appendChild(head);
-        top.appendChild(makeEl("span", "mono", e.ts));
+        const tsEl = makeEl("span", "mono", new Date(e.ts).toISOString().slice(11, 19) + " UTC");
+        tsEl.title = e.ts;
+        top.appendChild(tsEl);
         item.appendChild(top);
         item.appendChild(makeEl("div", "meta", e.reason));
         timelineEl.appendChild(item);
